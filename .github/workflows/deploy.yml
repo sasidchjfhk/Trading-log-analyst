@@ -1,0 +1,39 @@
+name: CD Pipeline - Deploy to Hostinger
+
+on:
+  push:
+    branches: [ main ]
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Deploy to Server via SSH
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: 72.61.114.216
+          username: root
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          port: 22
+          script: |
+            # Navigate to project directory
+            cd ~/Trading-log-analyst || {
+              echo "Directory not found! Cloning for the first time..."
+              cd ~
+              git clone https://github.com/sasidchjfhk/Trading-log-analyst.git
+              cd Trading-log-analyst
+            }
+
+            # Pull latest code
+            git fetch origin main
+            git reset --hard origin/main
+
+            # Rebuild and restart containers
+            # We use --build to ensure code changes are baked into the image
+            sudo docker-compose up -d --build
+
+            # Optional: Clear unused docker images to save space
+            sudo docker image prune -f
