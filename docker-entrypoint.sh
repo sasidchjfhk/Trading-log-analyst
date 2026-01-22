@@ -1,13 +1,20 @@
 #!/bin/bash
-# Wait for Qdrant to be ready, then start API
+
+set -e
+
+echo "=== Trading Log Hybrid RAG Container Starting ==="
+
+# Wait for Qdrant to be ready
 echo "Waiting for Qdrant to be ready..."
 sleep 10
 
-# Check if Qdrant is ready
-until curl -s http://qdrant:6333/health 2>/dev/null; do
-  echo "Qdrant is ready, starting API..."
-  break
-done
+echo "🚀 Starting API server..."
 
-# Start the API
-exec uvicorn src.api.main:app --host 0.0.0.0 --port 8000
+# Initialize database if it doesn't exist
+if [ ! -f "./data/trading_logs.db" ]; then
+    echo "📁 Initializing database..."
+    python -c "from src.db import engine; from src.models import Base; Base.metadata.create_all(engine); print('Database initialized')"
+fi
+
+# Start API
+exec uvicorn src.api.main:app --host 0.0.0.0 --port 8000 --workers 1 --log-level info

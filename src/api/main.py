@@ -4,7 +4,9 @@ from pathlib import Path
 from typing import Literal
 
 import json
+import os
 import re
+import time
 import requests
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -14,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from ..config import settings
 from ..db import SessionLocal
+from ..prompt_system import build_prompt
 from ..query_engine import (
     STATUS_CODES,
     analyze_question,
@@ -47,6 +50,17 @@ app.add_middleware(
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+@app.get("/health")
+def health_check():
+    """Health check endpoint for monitoring"""
+    return {
+        "status": "healthy",
+        "service": "trading-log-hybrid-rag",
+        "timestamp": int(time.time()),
+        "version": "1.0.0"
+    }
 
 
 class QueryRequest(BaseModel):
@@ -330,6 +344,23 @@ No records matched the query criteria. This could mean:
                     f"| Status:{record['order_status']} ({status_name}) | Order#{record['noren_ord_num']}"
                 )
     
+    # Special handling for symbol list queries
+    elif intent.query_type == 'general' and 'symbol_list' in data['summary'] and 'symbol_counts' in data['summary']:
+        sections.append(f"### All Trading Symbols ({data['summary']['unique_symbols']} total)")
+        symbols = data['summary']['symbol_list']
+        counts = data['summary']['symbol_counts']
+        
+        # Show all symbols (no limit for symbol list queries)
+        for symbol in symbols:
+            count = counts.get(symbol, 0)
+            sections.append(f"- {symbol} ({count} records)")
+    
+    # If no orders but we have a symbol list (from summary)
+    elif not data['orders'] and 'symbol_list' in data['summary']:
+        sections.append(f"### Available Symbols ({data['summary']['unique_symbols']} total)")
+        for symbol in data['summary']['symbol_list']:
+            sections.append(f"- {symbol}")
+    
     # 4. Relevant context hints for the LLM
     sections.append("""
 ### Analysis Guidelines
@@ -353,24 +384,28 @@ async def chat(req: ChatRequest):
         intent = analyze_question(req.question)
         
         # 2. Fetch relevant data based on intent
-        data = fetch_relevant_data(intent, limit=200)
+        data = fetch_relevant_data(intent, req.question, limit=200)
         
         # 3. Build universal context
         context = build_universal_context(req.question, intent, data)
         
         # 4. Send to LLM
+        # Build dynamic system prompt based on intent
+        system_prompt = build_prompt(intent, req.question)
+        
         messages = [
-            {"role": "system", "content": """You are a trading log analyst. 
-Answer questions accurately based on the provided context. 
-- Be concise and direct
-- Use exact numbers from the data
-- Highlight patterns or anomalies
-- If data is missing, say so clearly"""},
+            {"role": "system", "content": system_prompt},
         ]
         
         # Add conversation history
         for msg in req.messages[-10:]:  # Keep last 10 messages for context
-            messages.append(msg)
+            msg_dict = {
+                "role": msg.role,
+                "content": msg.content,
+            }
+            if msg.reasoning_details:
+                msg_dict["reasoning_details"] = msg.reasoning_details
+            messages.append(msg_dict)
         
         # Add current question with context
         messages.append({
@@ -405,7 +440,7 @@ Answer questions accurately based on the provided context.
             order_number=None,  # Can be extracted from intent.order_numbers if needed
             answer=answer,
             data={
-                'orders': data['orders'][:50],  # Limit response size
+                'orders': data['orders'][:50] if intent.query_type != 'general' or 'symbol_counts' not in data.get('summary', {}) else [],  # Limit response size except for symbol lists
                 'summary': data['summary'],
                 'metadata': data['metadata']
             },

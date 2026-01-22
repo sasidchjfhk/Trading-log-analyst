@@ -134,7 +134,7 @@ def analyze_question(question: str) -> QueryIntent:
     )
 
 
-def fetch_relevant_data(intent: QueryIntent, limit: int = 100) -> dict:
+def fetch_relevant_data(intent: QueryIntent, question: str, limit: int = 100) -> dict:
     """
     Fetch all relevant data based on parsed intent.
     Returns comprehensive dataset for LLM to analyze.
@@ -149,6 +149,37 @@ def fetch_relevant_data(intent: QueryIntent, limit: int = 100) -> dict:
     
     # Build dynamic WHERE clause
     with SessionLocal() as session:
+        # For general queries asking for all symbols, fetch all unique symbols
+        if intent.query_type == 'general' and any(kw in question.lower() for kw in ['symbols', 'all symbols', 'available symbols', 'list symbols']):
+            # Get all unique symbols
+            symbols_query = select(func.distinct(TradingLog.trading_symbol))
+            symbols_result = session.execute(symbols_query).scalars().all()
+            
+            # Get counts for each symbol
+            symbol_counts = {}
+            for symbol in symbols_result:
+                count_query = select(func.count(TradingLog.id)).where(TradingLog.trading_symbol == symbol)
+                count = session.execute(count_query).scalar()
+                symbol_counts[symbol] = count
+            
+            data['summary'] = {
+                'total_records': sum(symbol_counts.values()),
+                'unique_symbols': len(symbols_result),
+                'unique_orders': None,  # Not calculated for symbol list
+                'symbol_list': sorted(symbols_result),
+                'symbol_counts': symbol_counts,
+                'total_quantity': None  # Not calculated for symbol list
+            }
+            data['metadata'] = {
+                'intent': intent.query_type,
+                'filters_applied': {
+                    'order_numbers': bool(intent.order_numbers),
+                    'symbols': bool(intent.symbols),
+                    'status_codes': bool(intent.status_codes)
+                }
+            }
+            return data
+        
         query = select(TradingLog)
         
         # Filter by order numbers
