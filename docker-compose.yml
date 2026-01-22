@@ -11,6 +11,7 @@ services:
     restart: unless-stopped
 
   api:
+    container_name: trading-log-hybrid-rag
     build: .
     ports:
       - "8000:8000"
