@@ -91,6 +91,7 @@ def ingest_file(log_file: str, batch_size: int = 500) -> IngestStats:
         # We'll batch lines and check for existing records in bulk
         lines_buffer = []
         
+        print(f"Starting ingestion of {log_file}...")
         for line in f:
             line = line.strip()
             if not line:
@@ -101,10 +102,13 @@ def ingest_file(log_file: str, batch_size: int = 500) -> IngestStats:
 
             if len(lines_buffer) >= batch_size:
                 _process_batch(session, qdrant, embedder, lines_buffer, stats)
+                if stats.lines_read % 1000 == 0:
+                    print(f"Processed {stats.lines_read} lines... (Inserted: {stats.rows_inserted})")
                 lines_buffer = []
 
         if lines_buffer:
             _process_batch(session, qdrant, embedder, lines_buffer, stats)
+            print(f"Final: Processed {stats.lines_read} lines total.")
 
     return stats
 
