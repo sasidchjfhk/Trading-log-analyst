@@ -10,8 +10,9 @@ import time
 import requests
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+import httpx
 from pydantic import BaseModel, Field
 
 from ..config import settings
@@ -374,10 +375,10 @@ No records matched the query criteria. This could mean:
     return "\n\n".join(sections)
 
 
-@app.post("/chat", response_model=ChatResponse)
+@app.post("/chat")
 async def chat(req: ChatRequest):
     """
-    Universal chat endpoint - handles ANY question type.
+    Universal chat endpoint - handles ANY question type with streaming support.
     """
     try:
         # 1. Analyze the question
@@ -389,65 +390,89 @@ async def chat(req: ChatRequest):
         # 3. Build universal context
         context = build_universal_context(req.question, intent, data)
         
-        # 4. Send to LLM
-        # Build dynamic system prompt based on intent
+        # 4. Build messages for LLM
         system_prompt = build_prompt(intent, req.question)
         
         messages = [
             {"role": "system", "content": system_prompt},
         ]
         
-        # Add conversation history
-        for msg in req.messages[-10:]:  # Keep last 10 messages for context
-            msg_dict = {
-                "role": msg.role,
-                "content": msg.content,
-            }
+        for msg in req.messages[-10:]:
+            msg_dict = {"role": msg.role, "content": msg.content}
             if msg.reasoning_details:
                 msg_dict["reasoning_details"] = msg.reasoning_details
             messages.append(msg_dict)
         
-        # Add current question with context
         messages.append({
             "role": "user",
             "content": f"Context:\n{context}\n\nQuestion: {req.question}"
         })
-        
-        # Call LLM
-        response = requests.post(
-            url="https://openrouter.ai/api/v1/chat/completions",
-            headers={
-                "Authorization": f"Bearer {settings.openrouter_api_key}",
-                "Content-Type": "application/json",
-            },
-            data=json.dumps({
-                "model": settings.openai_chat_model,
-                "messages": messages,
-                "reasoning": {"enabled": True}
-            }),
-            timeout=60
-        )
-        response.raise_for_status()
-        resp_json = response.json()
-        
-        choice = resp_json['choices'][0]['message']
-        answer = choice.get('content') or "No response"
-        reasoning = choice.get('reasoning_details')
-        
-        return ChatResponse(
-            route=intent.query_type,
-            symbol=None,  # Can be extracted from intent.symbols if needed
-            order_number=None,  # Can be extracted from intent.order_numbers if needed
-            answer=answer,
-            data={
-                'orders': data['orders'][:50] if intent.query_type != 'general' or 'symbol_counts' not in data.get('summary', {}) else [],  # Limit response size except for symbol lists
-                'summary': data['summary'],
-                'metadata': data['metadata']
-            },
-            reasoning=reasoning
-        )
+
+        async def stream_generator():
+            # First, send metadata (route, data)
+            metadata = {
+                "type": "metadata",
+                "route": intent.query_type,
+                "data": {
+                    'orders': data['orders'][:50] if intent.query_type != 'general' or 'symbol_counts' not in data.get('summary', {}) else [],
+                    'summary': data['summary'],
+                    'metadata': data['metadata']
+                }
+            }
+            yield f"data: {json.dumps(metadata)}\n\n"
+
+            # Then, stream the LLM response
+            async with httpx.AsyncClient() as client:
+                try:
+                    async with client.stream(
+                        "POST",
+                        "https://openrouter.ai/api/v1/chat/completions",
+                        headers={
+                            "Authorization": f"Bearer {settings.openrouter_api_key}",
+                            "Content-Type": "application/json",
+                        },
+                        json={
+                            "model": settings.openai_chat_model,
+                            "messages": messages,
+                            "stream": True,
+                        },
+                        timeout=60.0,
+                    ) as response:
+                        if response.status_code != 200:
+                            error_text = await response.aread()
+                            yield f"data: {json.dumps({'type': 'error', 'content': f'OpenRouter error: {error_text.decode()}'})}\n\n"
+                            return
+
+                        async for line in response.aiter_lines():
+                            if not line.startswith("data: "):
+                                continue
+                            
+                            line_content = line[6:].strip()
+                            if line_content == "[DONE]":
+                                break
+                            
+                            try:
+                                chunk = json.loads(line_content)
+                                if "choices" in chunk and chunk["choices"]:
+                                    delta = chunk["choices"][0].get("delta", {})
+                                    
+                                    # Handle reasoning if present
+                                    if "reasoning" in delta:
+                                        yield f"data: {json.dumps({'type': 'reasoning', 'content': delta['reasoning']})}\n\n"
+                                    
+                                    # Handle content
+                                    if "content" in delta and delta["content"]:
+                                        yield f"data: {json.dumps({'type': 'content', 'content': delta['content']})}\n\n"
+                            except json.JSONDecodeError:
+                                continue
+                except Exception as e:
+                    yield f"data: {json.dumps({'type': 'error', 'content': str(e)})}\n\n"
+
+        return StreamingResponse(stream_generator(), media_type="text/event-stream")
     
     except Exception as e:
+        import traceback
+        print(traceback.format_exc())
         raise HTTPException(status_code=500, detail=str(e))
 
 

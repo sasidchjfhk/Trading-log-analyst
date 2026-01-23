@@ -857,30 +857,125 @@
           throw new Error(err.detail || "Analysis failed. Please check the server.");
         }
 
-        const data = await res.json();
         hideTyping();
 
-        const answer = data.answer || "No response received.";
+        // Create a new assistant message bubble and we'll fill it as we go
+        const messageDiv = document.createElement("div");
+        messageDiv.className = "message assistant";
+        messageDiv.innerHTML = '<div class="assistant-content"></div>';
+        chatWindow.appendChild(messageDiv);
+        const assistantContent = messageDiv.querySelector('.assistant-content');
 
-        addMessage("assistant", answer, {
-          route: data.route,
-          symbol: data.symbol,
-          order_number: data.order_number,
-          reasoning: data.reasoning,
-          data: data.data
-        });
+        let fullAnswer = "";
+        let fullReasoning = "";
+        let metadata = null;
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop(); // Keep any partial line in the buffer
+
+          for (const line of lines) {
+            if (!line.startsWith("data: ")) continue;
+            const jsonStr = line.substring(6).strip ? line.substring(6).trim() : line.substring(6);
+            if (!jsonStr) continue;
+
+            try {
+              const chunk = JSON.parse(jsonStr);
+
+              if (chunk.type === "metadata") {
+                metadata = chunk;
+                // Initialize the UI for this message
+                let html = "";
+                if (metadata.route) {
+                  // We'll add reasoning and answer blocks as they arrive
+                }
+              } else if (chunk.type === "reasoning") {
+                fullReasoning += chunk.content;
+                updateAssistantUI(assistantContent, fullAnswer, fullReasoning, metadata);
+              } else if (chunk.type === "content") {
+                fullAnswer += chunk.content;
+                updateAssistantUI(assistantContent, fullAnswer, fullReasoning, metadata);
+              } else if (chunk.type === "error") {
+                throw new Error(chunk.content);
+              }
+            } catch (e) {
+              console.error("Error parsing stream chunk:", e, jsonStr);
+            }
+          }
+          chatWindow.scrollTop = chatWindow.scrollHeight;
+        }
 
         state.messages.push({ role: "user", content: question });
         state.messages.push({
           role: "assistant",
-          content: answer,
-          reasoning_details: data.reasoning
+          content: fullAnswer,
+          reasoning_details: fullReasoning
         });
 
       } catch (err) {
         hideTyping();
         errorBox.textContent = err.message;
       }
+    }
+
+    function updateAssistantUI(container, answer, reasoning, metadata) {
+      let html = "";
+
+      // Reasoning block
+      if (reasoning) {
+        html += `
+          <div class="reasoning-block">
+            <div class="reasoning-header">
+              <span>🧠</span> Reasoning Process
+            </div>
+            <div class="reasoning-content">${reasoning}</div>
+          </div>
+        `;
+      }
+
+      // Answer block
+      if (answer || !reasoning) {
+        html += `
+          <div class="answer-block">
+            <div class="answer-text">${formatAnswer(answer || "...")}</div>
+        `;
+
+        // Metadata tags
+        if (metadata) {
+          html += '<div class="meta-row">';
+          if (metadata.route) {
+            html += `<span class="meta-tag route">📍 ${metadata.route}</span>`;
+          }
+          // Note: symbol/order_number are usually extracted from intent in build_universal_context but not passed back in simple metadata for now
+          html += '</div>';
+        }
+
+        // Data preview
+        if (metadata && metadata.data) {
+          const dataId = `data-${Date.now()}`;
+          const dataStr = JSON.stringify(metadata.data, null, 2);
+          html += `
+            <div class="data-preview">
+              <div class="data-header" onclick="toggleData('${dataId}')">
+                <span>📦 Raw Data (click to expand)</span>
+                <span class="data-toggle" id="${dataId}-toggle">Show</span>
+              </div>
+              <div class="data-content" id="${dataId}">${dataStr}</div>
+            </div>
+          `;
+        }
+        html += '</div>';
+      }
+
+      container.innerHTML = html;
     }
 
     chatForm.addEventListener("submit", (event) => {
