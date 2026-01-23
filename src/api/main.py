@@ -435,6 +435,7 @@ async def chat(req: ChatRequest):
                             "model": settings.openai_chat_model,
                             "messages": messages,
                             "stream": True,
+                            "reasoning": {"enabled": True}
                         },
                         timeout=60.0,
                     ) as response:
@@ -443,6 +444,9 @@ async def chat(req: ChatRequest):
                             yield f"data: {json.dumps({'type': 'error', 'content': f'OpenRouter error: {error_text.decode()}'})}\n\n"
                             return
 
+                        # Track thinking state for fallback parsing
+                        is_in_thinking_block = False
+                        
                         async for line in response.aiter_lines():
                             if not line.startswith("data: "):
                                 continue
@@ -456,13 +460,43 @@ async def chat(req: ChatRequest):
                                 if "choices" in chunk and chunk["choices"]:
                                     delta = chunk["choices"][0].get("delta", {})
                                     
-                                    # Handle reasoning/thought if present
-                                    reasoning_chunk = delta.get("reasoning") or delta.get("thought")
+                                    # Handle reasoning/thought across all known provider fields
+                                    reasoning_chunk = (
+                                        delta.get("reasoning") or 
+                                        delta.get("thought") or 
+                                        delta.get("reasoning_content") or
+                                        delta.get("reasoning_details")
+                                    )
+                                    
+                                    content_chunk = delta.get("content", "")
+
+                                    # Fallback: Check for <thinking> tags in content if no native reasoning
+                                    if content_chunk and "<thinking>" in content_chunk:
+                                        is_in_thinking_block = True
+                                        content_chunk = content_chunk.replace("<thinking>", "")
+                                    
+                                    if content_chunk and "</thinking>" in content_chunk:
+                                        is_in_thinking_block = False
+                                        parts = content_chunk.split("</thinking>")
+                                        reasoning_part = parts[0]
+                                        content_part = parts[1] if len(parts) > 1 else ""
+                                        
+                                        if reasoning_part:
+                                             yield f"data: {json.dumps({'type': 'reasoning', 'content': reasoning_part})}\n\n"
+                                        if content_part:
+                                             yield f"data: {json.dumps({'type': 'content', 'content': content_part})}\n\n"
+                                        continue
+
+                                    if is_in_thinking_block and content_chunk:
+                                        reasoning_chunk = content_chunk
+                                        content_chunk = ""
+
+                                    # If it's the first reasoning chunk, we might want to log it
                                     if reasoning_chunk:
+                                        # print(f"DEBUG: Reasoning chunk found: {reasoning_chunk[:50]}...")
                                         yield f"data: {json.dumps({'type': 'reasoning', 'content': reasoning_chunk})}\n\n"
                                     
                                     # Handle content
-                                    content_chunk = delta.get("content")
                                     if content_chunk:
                                         yield f"data: {json.dumps({'type': 'content', 'content': content_chunk})}\n\n"
                             except json.JSONDecodeError:

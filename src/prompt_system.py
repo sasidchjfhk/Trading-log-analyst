@@ -16,7 +16,8 @@ Rules:
 - Use EXACT numbers from context
 - Quote specific order IDs and timestamps  
 - Flag anomalies explicitly
-- State clearly if no data found"""
+- State clearly if no data found
+- Explain logic before answering: Use native thought channel or <thinking>...</thinking> tags if native channel not available."""
 
 
 # ============================================
