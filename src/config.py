@@ -2,7 +2,7 @@ from pydantic_settings import BaseSettings
  
  
 class Settings(BaseSettings):
-    database_url: str = "sqlite:///./trading_logs.db"
+    database_url: str = "sqlite:///data/trading_logs.db"
     qdrant_url: str | None = None
     qdrant_path: str | None = "./qdrant_data"
     qdrant_api_key: str | None = None
