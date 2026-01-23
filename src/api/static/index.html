@@ -205,6 +205,22 @@
       z-index: 10;
     }
 
+    .mobile-menu-btn {
+      display: none;
+      background: transparent;
+      border: none;
+      color: var(--text-primary);
+      font-size: 20px;
+      cursor: pointer;
+      padding: 4px;
+      margin-right: 12px;
+    }
+
+    .header-left {
+      display: flex;
+      align-items: center;
+    }
+
     .chat-header h2 {
       font-size: 16px;
       font-weight: 600;
@@ -582,14 +598,79 @@
         grid-template-columns: 1fr;
       }
 
+      .mobile-menu-btn {
+        display: block;
+      }
+
       .sidebar {
         display: none;
+        position: fixed;
+        top: 0;
+        left: 0;
+        width: 280px;
+        height: 100vh;
+        z-index: 1000;
+        box-shadow: 0 0 40px rgba(0, 0, 0, 0.5);
+        background: rgba(15, 17, 23, 0.95);
+        /* Slightly more opaque for mobile */
+      }
+
+      .sidebar.active {
+        display: flex;
+        animation: slideIn 0.3s ease-out;
+      }
+
+      .sidebar-overlay {
+        display: none;
+        position: fixed;
+        top: 0;
+        left: 0;
+        width: 100%;
+        height: 100%;
+        background: rgba(0, 0, 0, 0.6);
+        backdrop-filter: blur(4px);
+        z-index: 999;
+        animation: fadeIn 0.3s ease-out;
+      }
+
+      .sidebar-overlay.active {
+        display: block;
+      }
+
+      .chat-header h2 {
+        font-size: 14px;
+      }
+
+      .header-stats {
+        display: none;
+        /* Hide stats on very small screens if needed, or adjust */
+      }
+    }
+
+    @keyframes slideIn {
+      from {
+        transform: translateX(-100%);
+      }
+
+      to {
+        transform: translateX(0);
+      }
+    }
+
+    @keyframes fadeIn {
+      from {
+        opacity: 0;
+      }
+
+      to {
+        opacity: 1;
       }
     }
   </style>
 </head>
 
 <body>
+  <div class="sidebar-overlay" id="sidebarOverlay"></div>
   <div class="app-layout">
     <!-- Sidebar -->
     <aside class="sidebar">
@@ -640,7 +721,10 @@
     <!-- Main Content -->
     <main class="main-content">
       <header class="chat-header">
-        <h2>💬 Trade Log Intelligence</h2>
+        <div class="header-left">
+          <button id="mobileMenuBtn" class="mobile-menu-btn">☰</button>
+          <h2>💬 Trade Log Intelligence</h2>
+        </div>
         <div class="header-stats">
           <div class="stat-item">
             <span>Database:</span>
@@ -696,6 +780,27 @@
     const chatInput = document.getElementById("chatInput");
     const errorBox = document.getElementById("errorBox");
     const prompts = document.querySelectorAll(".prompt-btn");
+
+    const sidebar = document.querySelector('.sidebar');
+    const sidebarOverlay = document.getElementById('sidebarOverlay');
+    const mobileMenuBtn = document.getElementById('mobileMenuBtn');
+
+    function toggleSidebar() {
+      sidebar.classList.toggle('active');
+      sidebarOverlay.classList.toggle('active');
+    }
+
+    mobileMenuBtn.addEventListener('click', toggleSidebar);
+    sidebarOverlay.addEventListener('click', toggleSidebar);
+
+    // Close sidebar when clicking a prompt on mobile
+    prompts.forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (window.innerWidth <= 900) {
+          toggleSidebar();
+        }
+      });
+    });
 
     const state = {
       messages: [],
