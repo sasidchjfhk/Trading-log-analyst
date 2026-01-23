@@ -13,10 +13,12 @@
     rel="stylesheet">
   <style>
     :root {
-      --bg-primary: #0a0c10;
-      --bg-secondary: #0f1117;
-      --bg-card: rgba(15, 17, 23, 0.85);
-      --bg-elevated: rgba(22, 27, 34, 0.9);
+      --bg-primary: #050608;
+      --bg-secondary: rgba(15, 17, 23, 0.75);
+      --bg-card: rgba(15, 17, 23, 0.6);
+      --bg-elevated: rgba(22, 27, 34, 0.6);
+      --input-bg: rgba(10, 12, 16, 0.95);
+      --backdrop-blur: blur(20px);
       --accent-blue: #3b82f6;
       --accent-cyan: #06b6d4;
       --accent-purple: #8b5cf6;
@@ -26,10 +28,10 @@
       --text-primary: #f1f5f9;
       --text-secondary: #94a3b8;
       --text-muted: #64748b;
-      --border-subtle: rgba(255, 255, 255, 0.06);
-      --border-default: rgba(255, 255, 255, 0.1);
-      --glow-blue: rgba(59, 130, 246, 0.25);
-      --glow-cyan: rgba(6, 182, 212, 0.2);
+      --border-subtle: rgba(255, 255, 255, 0.04);
+      --border-default: rgba(255, 255, 255, 0.08);
+      --glow-blue: rgba(59, 130, 246, 0.15);
+      --glow-cyan: rgba(6, 182, 212, 0.15);
     }
 
     * {
@@ -40,13 +42,16 @@
 
     body {
       font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-      background: var(--bg-primary);
+      background-color: #050608;
+      background-image:
+        linear-gradient(rgba(18, 20, 26, 0.8) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(18, 20, 26, 0.8) 1px, transparent 1px),
+        radial-gradient(circle at 15% 15%, rgba(59, 130, 246, 0.08), transparent 40%),
+        radial-gradient(circle at 85% 85%, rgba(139, 92, 246, 0.08), transparent 40%);
+      background-size: 40px 40px, 40px 40px, 100% 100%, 100% 100%;
       color: var(--text-primary);
       min-height: 100vh;
       overflow-x: hidden;
-      background-image:
-        radial-gradient(ellipse at 0% 0%, rgba(59, 130, 246, 0.08) 0%, transparent 50%),
-        radial-gradient(ellipse at 100% 100%, rgba(139, 92, 246, 0.06) 0%, transparent 50%);
     }
 
     .app-layout {
@@ -66,6 +71,8 @@
       flex-direction: column;
       gap: 20px;
       overflow-y: auto;
+      backdrop-filter: var(--backdrop-blur);
+      -webkit-backdrop-filter: var(--backdrop-blur);
     }
 
     .logo {
@@ -193,6 +200,9 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
+      backdrop-filter: var(--backdrop-blur);
+      -webkit-backdrop-filter: var(--backdrop-blur);
+      z-index: 10;
     }
 
     .chat-header h2 {
@@ -859,16 +869,14 @@
 
         hideTyping();
 
-        // Create a new assistant message bubble and we'll fill it as we go
-        const messageDiv = document.createElement("div");
-        messageDiv.className = "message assistant";
-        messageDiv.innerHTML = '<div class="assistant-content"></div>';
-        chatWindow.appendChild(messageDiv);
-        const assistantContent = messageDiv.querySelector('.assistant-content');
+        // We won't create the message bubble until we get the first chunk of data
+        let messageDiv = null;
+        let assistantContent = null;
 
         let fullAnswer = "";
         let fullReasoning = "";
         let metadata = null;
+        let isFirstChunk = true;
 
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
@@ -890,8 +898,19 @@
             try {
               const chunk = JSON.parse(jsonStr);
 
+              // Create bubble on first valid chunk
+              if (isFirstChunk) {
+                messageDiv = document.createElement("div");
+                messageDiv.className = "message assistant";
+                messageDiv.innerHTML = '<div class="assistant-content"></div>';
+                chatWindow.appendChild(messageDiv);
+                assistantContent = messageDiv.querySelector('.assistant-content');
+                isFirstChunk = false;
+              }
+
               if (chunk.type === "metadata") {
                 metadata = chunk;
+                updateAssistantUI(assistantContent, fullAnswer, fullReasoning, metadata);
               } else if (chunk.type === "reasoning" && chunk.content) {
                 fullReasoning += chunk.content;
                 updateAssistantUI(assistantContent, fullAnswer, fullReasoning, metadata);
@@ -905,7 +924,9 @@
               console.error("Error parsing stream chunk:", e, jsonStr);
             }
           }
-          chatWindow.scrollTop = chatWindow.scrollHeight;
+          if (messageDiv) {
+            chatWindow.scrollTop = chatWindow.scrollHeight;
+          }
         }
 
         state.messages.push({ role: "user", content: question });
@@ -924,50 +945,82 @@
     function updateAssistantUI(container, answer, reasoning, metadata) {
       let html = "";
 
-      // Reasoning block
+      // Reasoning block - Scrollable with fixed height
       if (reasoning) {
+        // Check if we need to preserve scroll position
+        const existingReasoning = container.querySelector('.reasoning-content');
+        let shouldScroll = true;
+        if (existingReasoning) {
+          const { scrollTop, scrollHeight, clientHeight } = existingReasoning;
+          // If user has scrolled up, don't force them down
+          if (scrollHeight - scrollTop - clientHeight > 50) {
+            shouldScroll = false;
+          }
+        }
+
         html += `
-          <div class="reasoning-block">
-            <div class="reasoning-header">
-              <span>🧠</span> Reasoning Process
+          <div class="reasoning-block" style="display: block; opacity: 1; margin-bottom: 12px; background: rgba(245, 158, 11, 0.12); border-left: 3px solid var(--accent-yellow);">
+            <div class="reasoning-header" style="color: var(--accent-yellow); position: sticky; top: 0; background: rgba(10, 12, 16, 0.95); z-index: 10; padding-bottom: 8px;">
+              <span>🧠</span> Thinking Process
             </div>
-            <div class="reasoning-content">${reasoning}</div>
+            <div class="reasoning-content" id="live-reasoning-${Date.now()}" style="color: var(--text-secondary); font-style: italic; max-height: 250px; overflow-y: auto; padding-right: 5px;">${reasoning}</div>
           </div>
         `;
+
+        // We defer the scroll adjustment until after HTML update
+        requestAnimationFrame(() => {
+          if (shouldScroll) {
+            const newContent = container.querySelector('.reasoning-content');
+            if (newContent) newContent.scrollTop = newContent.scrollHeight;
+          }
+        });
       }
 
-      // Answer block
-      if (answer || !reasoning) {
+      // Answer block - Only show if we have an answer OR if we at least have reasoning
+      if (answer || reasoning) {
         html += `
           <div class="answer-block">
-            <div class="answer-text">${formatAnswer(answer || "...")}</div>
+            <div class="answer-text">${formatAnswer(answer)}</div>
         `;
 
-        // Metadata tags
-        if (metadata) {
+        // Only show metadata/tags if we have an answer started
+        if (answer && metadata) {
           html += '<div class="meta-row">';
           if (metadata.route) {
             html += `<span class="meta-tag route">📍 ${metadata.route}</span>`;
           }
-          // Note: symbol/order_number are usually extracted from intent in build_universal_context but not passed back in simple metadata for now
           html += '</div>';
+
+          // Data preview only when answer has started
+          if (metadata.data) {
+            const dataId = `data-${Date.now()}`;
+            const dataStr = JSON.stringify(metadata.data, null, 2);
+            html += `
+              <div class="data-preview">
+                <div class="data-header" onclick="toggleData('${dataId}')">
+                  <span>📦 Raw Data (click to expand)</span>
+                  <span class="data-toggle" id="${dataId}-toggle">Show</span>
+                </div>
+                <div class="data-content" id="${dataId}">${dataStr}</div>
+              </div>
+            `;
+          }
         }
 
-        // Data preview
-        if (metadata && metadata.data) {
-          const dataId = `data-${Date.now()}`;
-          const dataStr = JSON.stringify(metadata.data, null, 2);
-          html += `
-            <div class="data-preview">
-              <div class="data-header" onclick="toggleData('${dataId}')">
-                <span>📦 Raw Data (click to expand)</span>
-                <span class="data-toggle" id="${dataId}-toggle">Show</span>
-              </div>
-              <div class="data-content" id="${dataId}">${dataStr}</div>
-            </div>
-          `;
-        }
         html += '</div>';
+      } else {
+        // If we have metadata but no reasoning/answer yet, stay in "Typing..." state (handled by showTyping)
+        // So we render NOTHING here, letting the loading dots persist if we wanted, 
+        // but since we replaced the loader with this div, we need a temp "Thinking..." state
+        html += `
+          <div class="answer-block">
+             <div class="typing-indicator">
+               <div class="typing-dot"></div>
+               <div class="typing-dot"></div>
+               <div class="typing-dot"></div>
+             </div>
+          </div>
+         `;
       }
 
       container.innerHTML = html;
