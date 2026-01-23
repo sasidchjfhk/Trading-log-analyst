@@ -456,13 +456,15 @@ async def chat(req: ChatRequest):
                                 if "choices" in chunk and chunk["choices"]:
                                     delta = chunk["choices"][0].get("delta", {})
                                     
-                                    # Handle reasoning if present
-                                    if "reasoning" in delta:
-                                        yield f"data: {json.dumps({'type': 'reasoning', 'content': delta['reasoning']})}\n\n"
+                                    # Handle reasoning/thought if present
+                                    reasoning_chunk = delta.get("reasoning") or delta.get("thought")
+                                    if reasoning_chunk:
+                                        yield f"data: {json.dumps({'type': 'reasoning', 'content': reasoning_chunk})}\n\n"
                                     
                                     # Handle content
-                                    if "content" in delta and delta["content"]:
-                                        yield f"data: {json.dumps({'type': 'content', 'content': delta['content']})}\n\n"
+                                    content_chunk = delta.get("content")
+                                    if content_chunk:
+                                        yield f"data: {json.dumps({'type': 'content', 'content': content_chunk})}\n\n"
                             except json.JSONDecodeError:
                                 continue
                 except Exception as e:

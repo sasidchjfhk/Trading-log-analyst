@@ -884,7 +884,7 @@
 
           for (const line of lines) {
             if (!line.startsWith("data: ")) continue;
-            const jsonStr = line.substring(6).strip ? line.substring(6).trim() : line.substring(6);
+            const jsonStr = line.substring(6).trim();
             if (!jsonStr) continue;
 
             try {
@@ -892,15 +892,10 @@
 
               if (chunk.type === "metadata") {
                 metadata = chunk;
-                // Initialize the UI for this message
-                let html = "";
-                if (metadata.route) {
-                  // We'll add reasoning and answer blocks as they arrive
-                }
-              } else if (chunk.type === "reasoning") {
+              } else if (chunk.type === "reasoning" && chunk.content) {
                 fullReasoning += chunk.content;
                 updateAssistantUI(assistantContent, fullAnswer, fullReasoning, metadata);
-              } else if (chunk.type === "content") {
+              } else if (chunk.type === "content" && chunk.content) {
                 fullAnswer += chunk.content;
                 updateAssistantUI(assistantContent, fullAnswer, fullReasoning, metadata);
               } else if (chunk.type === "error") {
