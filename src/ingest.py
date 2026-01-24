@@ -36,7 +36,7 @@ def validate_order(d: dict) -> list[str]:
 
     if qty <= 0:
         issues.append("Invalid quantity")
-    if price <= 0:
+    if price < 0:
         issues.append("Invalid price")
 
     if d.get("NorenTimeStamp") is None:

@@ -46,7 +46,11 @@ Use pre-computed aggregations from context when available.""",
 
     'general': """
 Task: Provide 3-5 key insights from the data.
-Focus on: status distribution, active symbols, anomalies, patterns."""
+Focus on: status distribution, active symbols, anomalies, patterns.""",
+
+    'list_symbols': """
+Task: List ALL unique trading symbols found in the data.
+Do not sample. Provide the complete list or count if very large."""
 }
 
 
@@ -81,7 +85,11 @@ def build_prompt(intent, question: str = "") -> str:
     parts = [BASE]
     
     # Add task-specific instructions
-    parts.append(TASKS.get(intent.query_type, TASKS['general']))
+    task = intent.query_type
+    if task == 'general' and any(kw in question.lower() for kw in ['symbol', 'list', 'all symbols']):
+        task = 'list_symbols'
+    
+    parts.append(TASKS.get(task, TASKS['general']))
     
     # Add comparison format if comparing multiple items
     if len(intent.symbols) > 1 or 'compare' in question.lower() or 'vs' in question.lower():

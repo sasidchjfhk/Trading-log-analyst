@@ -261,117 +261,70 @@ def debug_database_info():
 
 def build_universal_context(question: str, intent, data: dict) -> str:
     """
-    Build rich, structured context for ANY question type.
-    The LLM will figure out what to do with it.
+    Build rich, structured context for ANY question type by routing to specialized builders.
     """
+    # Check if we have orders
+    has_orders = bool(data.get('orders'))
+    summary = data.get('summary', {})
+    
+    # 1. SPECIALIZED BUILDERS
+    if intent.query_type == 'specific_order' and has_orders:
+        return _build_order_lifecycle_context(data['orders'], intent.order_numbers[0] if intent.order_numbers else "Unknown")
+    
+    if intent.query_type == 'status_filter' and has_orders:
+        symbol_summary = get_symbol_summary_by_status(intent.status_codes)
+        return _build_status_query_context(intent.status_codes, data['orders'], symbol_summary)
+    
+    if intent.query_type == 'general' and summary.get('symbol_list') and 'symbol_counts' in summary:
+        return _build_symbol_list_context({
+            "total_count": summary.get('unique_symbols', 0),
+            "popular_symbols": summary.get('symbol_list', [])
+        })
+
+    # 2. FALLBACK UNIVERSAL BUILDER (For complex/mixed queries)
     sections = []
     
-    # 1. Query Understanding
-    sections.append(f"""### Query Analysis
-- Question: "{question}"
-- Detected intent: {intent.query_type}
-- Filters: {', '.join([
-    f"{len(intent.order_numbers)} order(s)" if intent.order_numbers else "",
-    f"{len(intent.symbols)} symbol(s)" if intent.symbols else "",
-    f"{len(intent.status_codes)} status code(s)" if intent.status_codes else ""
-]).strip(', ') or 'None'}
+    # Query Analysis
+    sections.append(f"""### Query Intelligence
+- **Intent**: {intent.query_type}
+- **Symbols**: {', '.join(intent.symbols) or 'None'}
+- **Statuses**: {', '.join([STATUS_CODES.get(c, str(c)) for c in intent.status_codes]) or 'None'}
+- **Time Range**: {f"{intent.time_range[0]} to {intent.time_range[1]}" if intent.time_range else 'All time'}
 """)
     
-    # 2. Summary Statistics (if data found)
-    if data['orders']:
-        summary = data['summary']
-        sections.append(f"""### Data Summary
-- Total records found: {summary['total_records']}
-- Unique orders: {summary['unique_orders']}
-- Symbols: {', '.join(summary['symbol_list'])}
-- Total quantity: {summary['total_quantity']}
+    if has_orders:
+        # Summary
+        sections.append(f"""### Dataset Summary
+- **Matches**: {summary.get('total_records', len(data['orders']))} records
+- **Unique Orders**: {summary.get('unique_orders', 'N/A')}
+- **Total Volume**: {summary.get('total_quantity', 'N/A')}
 """)
         
-        # Status distribution
-        if summary['status_distribution']:
-            sections.append("### Status Distribution")
-            for status_code, count in sorted(summary['status_distribution'].items()):
-                status_name = STATUS_CODES.get(status_code, f'Unknown-{status_code}')
-                sections.append(f"- Status {status_code} ({status_name}): {count} records")
-    
+        # Anomaly Detection (from _build_context logic)
+        prices = [o['price_to_fill'] for o in data['orders'] if o.get('price_to_fill')]
+        if len(prices) >= 5:
+            mean = sum(prices) / len(prices)
+            std = (sum((p - mean)**2 for p in prices) / len(prices))**0.5
+            if std > 0:
+                anoms = []
+                for o in data['orders'][:20]:
+                    p = o.get('price_to_fill', 0)
+                    if abs((p - mean) / std) > 2.0:
+                        anoms.append(f"- ⚠️ Price anomaly: {o['trading_symbol']} @ {p} (avg: {mean:.0f})")
+                if anoms:
+                    sections.append("### Detected Anomalies\n" + "\n".join(anoms))
+
+        # Sample Records
+        sections.append("### Matching Records (Sample)")
+        for r in data['orders'][:15]:
+            status_name = STATUS_CODES.get(r['order_status'], f"Unknown-{r['order_status']}")
+            sections.append(
+                f"- [{r['noren_timestamp']}] {r['trading_symbol']} {r['trans_type']} "
+                f"Qty:{r['qty_to_fill']} @ {r['price_to_fill']} | {status_name}"
+            )
     else:
-        sections.append("""### No Data Found
-No records matched the query criteria. This could mean:
-- The specific order/symbol/status doesn't exist in the database
-- The filter combination is too restrictive
-- The data hasn't been ingested yet
-""")
-    
-    # 3. Order Details (grouped by order number for lifecycle view)
-    if data['orders']:
-        # Group by order number
-        by_order = {}
-        for record in data['orders']:
-            order_num = record['noren_ord_num']
-            if order_num not in by_order:
-                by_order[order_num] = []
-            by_order[order_num].append(record)
-        
-        # If question is about specific orders, show full lifecycle
-        if intent.query_type == 'specific_order':
-            sections.append("### Order Lifecycles")
-            for order_num, versions in by_order.items():
-                versions.sort(key=lambda x: (x['noren_timestamp'], x['seq_no']))
-                
-                first = versions[0]
-                sections.append(f"\n**Order {order_num}** ({first['trading_symbol']} {first['trans_type']} {first['qty_to_fill']})")
-                
-                for i, v in enumerate(versions):
-                    status_name = STATUS_CODES.get(v['order_status'], f"Unknown-{v['order_status']}")
-                    delta = ""
-                    if i > 0:
-                        delta_ms = (v['noren_timestamp'] - versions[i-1]['noren_timestamp']) * 1000
-                        delta = f" [+{delta_ms:.0f}ms]" if delta_ms > 0 else " [same time]"
-                    
-                    sections.append(
-                        f"  {'├─' if i < len(versions)-1 else '└─'} "
-                        f"[{v['noren_timestamp']}] Seq:{v['seq_no']} "
-                        f"Status:{v['order_status']} ({status_name}){delta}"
-                    )
-        
-        # For other queries, show sample records
-        else:
-            sections.append(f"### Sample Records (showing up to 15 of {len(data['orders'])})")
-            for record in data['orders'][:15]:
-                status_name = STATUS_CODES.get(record['order_status'], f"Unknown-{record['order_status']}")
-                sections.append(
-                    f"- [{record['noren_timestamp']}] {record['trading_symbol']} "
-                    f"{record['trans_type']} QTY:{record['qty_to_fill']} @ {record['price_to_fill']} "
-                    f"| Status:{record['order_status']} ({status_name}) | Order#{record['noren_ord_num']}"
-                )
-    
-    # Special handling for symbol list queries
-    elif intent.query_type == 'general' and 'symbol_list' in data['summary'] and 'symbol_counts' in data['summary']:
-        sections.append(f"### All Trading Symbols ({data['summary']['unique_symbols']} total)")
-        symbols = data['summary']['symbol_list']
-        counts = data['summary']['symbol_counts']
-        
-        # Show all symbols (no limit for symbol list queries)
-        for symbol in symbols:
-            count = counts.get(symbol, 0)
-            sections.append(f"- {symbol} ({count} records)")
-    
-    # If no orders but we have a symbol list (from summary)
-    elif not data['orders'] and 'symbol_list' in data['summary']:
-        sections.append(f"### Available Symbols ({data['summary']['unique_symbols']} total)")
-        for symbol in data['summary']['symbol_list']:
-            sections.append(f"- {symbol}")
-    
-    # 4. Relevant context hints for the LLM
-    sections.append("""
-### Analysis Guidelines
-- Compare patterns across symbols, statuses, or time periods as needed
-- Flag any unusual transitions (e.g., Partial Fill → Pending)
-- Calculate totals, averages, or distributions if relevant
-- Highlight anomalies or unexpected patterns
-- Answer the question directly and concisely
-""")
-    
+        sections.append("### No Matching Data\nI couldn't find any trading logs matching your specific filters. Try broadening your search or checking available symbols.")
+
     return "\n\n".join(sections)
 
 
@@ -682,112 +635,3 @@ def _build_symbol_list_context(symbol_data: dict) -> str:
     return "\n".join(lines)
 
 
-def _build_context(route: str, data: dict | list[dict]) -> str:
-    sections: list[str] = []
-
-    # --- SQL context with status meaning and basic stats ---
-    if route in ("SQL", "HYBRID"):
-        sql_rows = data if route == "SQL" else data.get("sql", [])
-        if sql_rows and isinstance(sql_rows, list):
-            lines = ["### Exact Trade Match Context (SQL)"]
-
-            prices: list[int] = []
-            by_ts: dict[int, int] = {}
-
-            for row in sql_rows[:50]:
-                ts = int(row.get("noren_timestamp", 0) or 0)
-                sym = row.get("trading_symbol", "N/A")
-                qty = int(row.get("qty_to_fill", 0) or 0)
-                price = int(row.get("price_to_fill", 0) or 0)
-                status = int(row.get("order_status", 0) or 0)
-                side = row.get("trans_type", "N/A")
-                status_meaning = STATUS_CODES.get(status, "Unknown")
-
-                lines.append(
-                    f"- [{ts}] {sym} {side} QTY:{qty} @ {price} | "
-                    f"Status:{status} ({status_meaning})"
-                )
-
-                if price > 0:
-                    prices.append(price)
-                if ts:
-                    by_ts[ts] = by_ts.get(ts, 0) + 1
-
-            sections.append("\n".join(lines))
-
-            # Simple anomaly detection on price
-            if len(prices) >= 5:
-                mean_price = sum(prices) / len(prices)
-                var = sum((p - mean_price) ** 2 for p in prices) / len(prices)
-                std = var ** 0.5
-
-                spikes: list[str] = []
-                if std > 0:
-                    for row in sql_rows[:50]:
-                        price = int(row.get("price_to_fill", 0) or 0)
-                        if not price:
-                            continue
-                        z = (price - mean_price) / std
-                        if abs(z) > 2.5:
-                            sym = row.get("trading_symbol", "N/A")
-                            pct = (price - mean_price) / mean_price * 100
-                            spikes.append(
-                                f"- {sym} price {price} is {pct:.1f}% from mean "
-                                f"(z-score {z:.2f})"
-                            )
-
-                if spikes:
-                    sections.append(
-                        "### Statistical Anomalies Detected\n" + "\n".join(spikes[:10])
-                    )
-
-            # Simple time-window clustering (per timestamp)
-            clusters = [
-                (ts, count) for ts, count in sorted(by_ts.items(), key=lambda x: x[0]) if count > 5
-            ]
-            if clusters:
-                burst_lines = ["### Time-Window Activity Bursts"]
-                for ts, count in clusters[:10]:
-                    burst_lines.append(f"- Timestamp {ts} has {count} orders in the same second")
-                sections.append("\n".join(burst_lines))
-
-    # --- Vector / semantic context ---
-    if route in ("VECTOR", "HYBRID"):
-        vec_hits = data if route == "VECTOR" else data.get("vector", [])
-        if vec_hits and isinstance(vec_hits, list):
-            lines = ["### Semantic Search Context (Vector)"]
-            for hit in vec_hits[:10]:
-                score = float(hit.get("score", 0) or 0)
-                payload = hit.get("payload") or {}
-                summary = payload.get("text_summary") or payload.get("raw_log")
-                if summary:
-                    lines.append(f"- (Similarity: {score:.2f}) {summary}")
-            sections.append("\n".join(lines))
-
-    # --- Fallback: no data, suggest queries ---
-    if not sections:
-        suggestions: list[str] = []
-        try:
-            popular = get_popular_symbols(limit=3)
-            if popular:
-                suggestions.append(
-                    f"Ask: 'Show recent {popular[0]} orders and any anomalies'"
-                )
-                if len(popular) > 1:
-                    suggestions.append(
-                        "Ask: 'Compare volume patterns across "
-                        + ", ".join(popular[: min(3, len(popular))])
-                        + "'"
-                    )
-        except Exception:
-            pass
-
-        if not suggestions:
-            suggestions.append("Ask: 'Show recent orders' or 'Summarize unusual trades today'")
-
-        return (
-            "No specific trade data found for this query.\n\n" +
-            "### Suggested follow-up queries\n" + "\n".join(f"- {s}" for s in suggestions)
-        )
-
-    return "\n\n".join(sections)

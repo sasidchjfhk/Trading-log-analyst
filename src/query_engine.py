@@ -85,6 +85,41 @@ class QueryIntent:
     keywords: List[str]
 
 
+def parse_time_expression(expression: str) -> tuple[int, int] | None:
+    """
+    Parse natural language time expressions into (start, end) unix timestamps.
+    Returns None if no time expression found.
+    """
+    import time
+    now = int(time.time())
+    day_seconds = 86400
+
+    expr = expression.lower()
+    
+    if 'today' in expr:
+        # Start of today (00:00:00)
+        start = (now // day_seconds) * day_seconds
+        return (start, now)
+    
+    if 'yesterday' in expr:
+        # Start of yesterday to end of yesterday
+        start = ((now // day_seconds) - 1) * day_seconds
+        end = start + day_seconds - 1
+        return (start, end)
+    
+    if 'last hour' in expr or 'past hour' in expr:
+        return (now - 3600, now)
+    
+    if 'last 4 hours' in expr:
+        return (now - 14400, now)
+    
+    if 'recent' in expr or 'latest' in expr:
+        # Last 12 hours for "recent"
+        return (now - 43200, now)
+
+    return None
+
+
 def analyze_question(question: str) -> QueryIntent:
     """
     Universal question analyzer - extracts ALL useful information.
@@ -96,7 +131,7 @@ def analyze_question(question: str) -> QueryIntent:
     order_numbers = re.findall(r'\b(260\d{11})\b', question)
     
     # Extract symbols
-    symbols = re.findall(r'\b([A-Z][A-Z0-9]*-(?:EQ|FUT|OPT|CE|PE))\b', question.upper())
+    symbols = re.findall(r'\b([A-Z][A-Z0-9]*-(?:EQ|FUT|OPT|CE|PE|BE|BZ))\b', question.upper())
     
     # Extract status keywords and map to codes
     status_codes = []
@@ -105,9 +140,8 @@ def analyze_question(question: str) -> QueryIntent:
             status_codes.extend(codes)
     status_codes = list(set(status_codes))  # Remove duplicates
     
-    # Extract time-related keywords
-    time_keywords = ['today', 'yesterday', 'last hour', 'recent', 'latest']
-    has_time_filter = any(kw in q_lower for kw in time_keywords)
+    # Parse time expressions
+    time_range = parse_time_expression(q_lower)
     
     # Determine query type
     if order_numbers:
@@ -128,7 +162,7 @@ def analyze_question(question: str) -> QueryIntent:
         order_numbers=order_numbers,
         symbols=symbols,
         status_codes=status_codes,
-        time_range=None,  # TODO: Parse time expressions
+        time_range=time_range,
         query_type=query_type,
         keywords=keywords
     )
@@ -194,6 +228,11 @@ def fetch_relevant_data(intent: QueryIntent, question: str, limit: int = 100) ->
         if intent.status_codes:
             query = query.where(TradingLog.order_status.in_(intent.status_codes))
         
+        # Filter by time range
+        if intent.time_range:
+            start, end = intent.time_range
+            query = query.where(TradingLog.noren_timestamp.between(start, end))
+
         # Order and limit
         query = query.order_by(TradingLog.noren_timestamp.desc(), TradingLog.seq_no.asc()).limit(limit)
         
@@ -213,7 +252,7 @@ def fetch_relevant_data(intent: QueryIntent, question: str, limit: int = 100) ->
                 'unique_orders': len(order_nums),
                 'status_distribution': dict(Counter(o['order_status'] for o in data['orders'])),
                 'symbol_list': sorted(symbols),
-                'total_quantity': sum(o['qty_to_fill'] for o in data['orders'])
+                'total_quantity': sum(o['qty_to_fill'] for o in data['orders'] if o['qty_to_fill'])
             }
         
         # Add metadata about the query
@@ -222,8 +261,10 @@ def fetch_relevant_data(intent: QueryIntent, question: str, limit: int = 100) ->
             'filters_applied': {
                 'order_numbers': bool(intent.order_numbers),
                 'symbols': bool(intent.symbols),
-                'status_codes': bool(intent.status_codes)
-            }
+                'status_codes': bool(intent.status_codes),
+                'time_range': bool(intent.time_range)
+            },
+            'time_range': intent.time_range
         }
     
     return data

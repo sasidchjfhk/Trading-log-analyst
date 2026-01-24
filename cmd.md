@@ -18,3 +18,13 @@ du -sh data qdrant_storage
 
 
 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
+
+
+
+
+
+
+# Fixed command I ran for you:
+python -m src.cli init-db
+
+python -m src.cli ingest --log-file Journal.log
